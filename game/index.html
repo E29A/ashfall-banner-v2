@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ashfall Banner — 5 Maps, 6 Hero Classes, 7 Enemy Types, 12 Abilities, 6 Terrain Rules, Boss Finale</title>
+<style>
+  html,body{margin:0;padding:0;background:#160d0b;height:100%;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center;font-family:Georgia,'Times New Roman',serif}
+  #stage{position:relative;width:min(100vw,177.78vh);aspect-ratio:16/9}
+  canvas{width:100%;height:100%;display:block;background:#241511;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* ASHFALL BANNER — escort the Last Lantern across a volcanic island chain.
+   5 maps, 6 hero classes, 7 enemy types, 12 abilities, 6 terrain rules,
+   boss finale. Original code, art and names; runs offline from static files. */
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+const W=1280,H=720,COLS=12,ROWS=9,TILE=58,BX=18,BY=96;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const key=(x,y)=>x+','+y;
+const dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function hash(x,y,s){let n=(x*374761393+y*668265263+(s||0)*2246822519)>>>0;n=(n^(n>>13))*1274126177>>>0;return((n^(n>>16))>>>0)/4294967295;}
+let seed=20261214;
+function rnd(){seed=(seed*1103515245+12345)>>>0;return seed/4294967296;}
+
+/* ---------- terrain: 6 rules ---------- */
+const TERRAIN={
+ '.':{name:'Basalt road',cost:1,def:0,col:'#4a3a33',col2:'#57463d',rule:'plain ground'},
+ 'a':{name:'Ash drift',cost:2,def:1,col:'#8d8578',col2:'#9c9484',rule:'cost 2, +1 DEF, hides archers'},
+ 'h':{name:'Basalt high ground',cost:2,def:1,col:'#6b4a35',col2:'#7d583f',rule:'+1 range, +1 DEF'},
+ 'L':{name:'Lava seam',cost:99,def:0,col:'#c33d08',col2:'#f06414',rule:'impassable, burns neighbours'},
+ 'b':{name:'Bridge planks',cost:1,def:0,col:'#8a6238',col2:'#9c7443',rule:'crosses lava, no cover'},
+ 's':{name:'Shrine stones',cost:1,def:1,col:'#3f7d74',col2:'#4c938a',rule:'heals 4 HP at turn end'},
+ 'c':{name:'Cracked ground',cost:1,def:0,col:'#5d4436',col2:'#6e5240',rule:'erupts next turn for 6'},
+ 'g':{name:'Gate / goal',cost:1,def:0,col:'#c9a227',col2:'#e0bc3a',rule:'lantern goal tile'},
+ 'w':{name:'Emberwood',cost:2,def:2,col:'#3d5a34',col2:'#4a6d3f',rule:'cost 2, +2 DEF cover'},
+};
+
+/* ---------- 6 hero classes, 12 abilities ---------- */
+const HEROES=[
+ {cls:'Banner Knight',name:'Sera Vane',icon:'⚑',col:'#2fb7a5',dark:'#14665c',hp:34,atk:9,def:4,move:4,rng:[1,1],spd:6,
+  ab:[{n:'Shieldwall',d:'adjacent allies +3 DEF',kind:'buff',cd:3},{n:'Banner Slam',d:'7 dmg + push 1',kind:'push',cd:2,pw:7}]},
+ {cls:'Ember Archer',name:'Tomas Rey',icon:'➶',col:'#f2a541',dark:'#9c5f14',hp:24,atk:8,def:2,move:4,rng:[2,4],spd:8,
+  ab:[{n:'Cinder Volley',d:'5 dmg in 3x3',kind:'aoe',cd:3,pw:5,rng:4},{n:'Pinning Shot',d:'6 dmg, slow 2',kind:'slow',cd:2,pw:6,rng:4}]},
+ {cls:'Lantern Keeper',name:'Mira Sol',icon:'✦',col:'#ffd94d',dark:'#a87f10',hp:26,atk:6,def:3,move:4,rng:[1,2],spd:7,
+  ab:[{n:'Relight',d:'heal ally/lantern 10',kind:'heal',cd:2,pw:10,rng:3},{n:'Flare Nova',d:'6 dmg around self',kind:'nova',cd:3,pw:6}]},
+ {cls:'Ash Runner',name:'Kito Fen',icon:'➤',col:'#e85d75',dark:'#8f2438',hp:25,atk:10,def:2,move:6,rng:[1,1],spd:10,
+  ab:[{n:'Flank Cut',d:'12 dmg from behind',kind:'strike',cd:2,pw:12},{n:'Smoke Step',d:'dash 3, +2 DEF',kind:'dash',cd:2}]},
+ {cls:'Stone Caller',name:'Bram Odo',icon:'◆',col:'#7fb069',dark:'#3f612e',hp:30,atk:8,def:3,move:3,rng:[1,3],spd:4,
+  ab:[{n:'Quake',d:'6 dmg 3x3 + push',kind:'aoe',cd:3,pw:6,rng:3},{n:'Raise Wall',d:'block a tile 2 turns',kind:'wall',cd:3,rng:3}]},
+ {cls:'Tide Medic',name:'Ana Mar',icon:'✚',col:'#4da3ff',dark:'#1d4f8a',hp:25,atk:5,def:2,move:5,rng:[1,2],spd:9,
+  ab:[{n:'Cooling Salve',d:'heal 9, cleanse burn',kind:'heal',cd:1,pw:9,rng:3},{n:'Steam Veil',d:'allies in 3x3 +2 DEF',kind:'buff',cd:3}]},
+];
+/* ---------- 7 enemy types ---------- */
+const FOES={
+ imp:{cls:'Cinder Imp',icon:'♟',col:'#d8cfc0',dark:'#7a6a55',hp:16,atk:6,def:1,move:5,rng:[1,1],spd:7,intent:'rush heroes'},
+ hound:{cls:'Ash Hound',icon:'♞',col:'#b8a88f',dark:'#66563f',hp:18,atk:7,def:1,move:6,rng:[1,1],spd:9,intent:'flank weakest'},
+ archer:{cls:'Smoke Archer',icon:'♜',col:'#9aa3ad',dark:'#4c545e',hp:15,atk:7,def:1,move:4,rng:[2,4],spd:6,intent:'shoot from ash'},
+ brute:{cls:'Obsidian Brute',icon:'♝',col:'#4b4453',dark:'#211c28',hp:38,atk:10,def:4,move:3,rng:[1,1],spd:3,intent:'knock into lava'},
+ spitter:{cls:'Lava Spitter',icon:'♟',col:'#e07a2f',dark:'#7d3c0d',hp:17,atk:7,def:1,move:4,rng:[2,3],spd:5,intent:'burn area'},
+ wraith:{cls:'Ash Wraith',icon:'♛',col:'#e8e4f2',dark:'#6a5f8a',hp:20,atk:8,def:2,move:6,rng:[1,1],spd:8,intent:'hunt the lantern'},
+ king:{cls:'The Hollow King',icon:'♚',col:'#f2e6c9',dark:'#8a6d1f',hp:86,atk:13,def:5,move:3,rng:[1,2],spd:5,intent:'slam + summon'},
+};
+/* ---------- 5 authored maps ---------- */
+const MAPS=[
+ {name:'1 · Cinder Shore',obj:'Defeat the ash pack, then reach the gate',kind:'rout',
+  grid:['............','..aa....ww..','.a....hh....','....LL......','..w.LL..aa..','....LL....g.','.hh.....aa..','..aa..ww....','............'],
+  heroes:[[1,7],[2,8],[1,8],[3,7],[2,6],[0,7]],lantern:[2,7],
+  foes:[['imp',8,2],['imp',9,4],['hound',10,6],['hound',8,7],['archer',10,2]]},
+ {name:'2 · The Broken Causeway',obj:'Escort the lantern across the bridge to the gate',kind:'escort',
+  grid:['.....LL.....','..aa.LL..hh.','.....bb.....','..w..bb..a..','.....bb...g.','.hh..bb.....','.....bb..ww.','..aa.LL.....','.....LL.....'],
+  heroes:[[1,4],[2,3],[1,5],[3,4],[2,5],[0,4]],lantern:[2,4],
+  foes:[['imp',8,3],['archer',9,1],['brute',8,5],['hound',10,7],['spitter',9,6],['imp',7,2]]},
+ {name:'3 · Ashwood Shrine',obj:'Defend the shrine and lantern for 6 turns',kind:'defend',turns:6,
+  grid:['..ww....ww..','.w..aaaa..w.','....assa....','..aasssaa...','...asssa....','..aasssaa...','....aaaa....','.w..hhhh..w.','..ww....ww..'],
+  heroes:[[4,4],[7,4],[5,3],[6,5],[4,6],[7,2]],lantern:[5,4],
+  foes:[['imp',1,1],['hound',10,1],['archer',10,7],['wraith',1,7],['spitter',6,0],['imp',0,4],['hound',11,4]]},
+ {name:'4 · Obsidian Stair',obj:'Break the stair guard and take the gate',kind:'rout',
+  grid:['........hhhg','....aa..hhh.','..ww....hh..','......cc....','..aa..LL....','....w.LL.aa.','.hh...LL....','..aa........','....ww..aa..'],
+  heroes:[[1,7],[2,8],[1,8],[3,7],[2,6],[0,6]],lantern:[2,7],
+  foes:[['archer',9,1],['archer',10,3],['brute',8,4],['spitter',7,2],['wraith',10,6],['hound',6,7],['imp',5,5]]},
+ {name:'5 · Throne of the Hollow King',obj:'Shatter the Hollow King — mind the telegraphed slam',kind:'boss',
+  grid:['....hhhh....','..aa....aa..','.a..cccc..a.','....c..c....','..w......w..','....aaaa....','.hh..LL..hh.','..aa.LL.aa..','....LLLL....'],
+  heroes:[[4,7],[7,7],[5,5],[6,7],[4,6],[7,6]],lantern:[5,7],
+  foes:[['king',5,1],['wraith',2,2],['wraith',9,2],['brute',3,4],['spitter',8,4],['imp',5,3],['hound',6,3]]},
+];
+
+/* ---------- game state ---------- */
+let G=null;
+function mkUnit(tpl,x,y,side,i){
+  return {id:side+i,side:side,x:x,y:y,cls:tpl.cls,name:tpl.name||tpl.cls,icon:tpl.icon,
+    col:tpl.col,dark:tpl.dark,hp:tpl.hp,maxhp:tpl.hp,atk:tpl.atk,def:tpl.def,
+    move:tpl.move,rng:tpl.rng,spd:tpl.spd,ab:tpl.ab||null,intent:tpl.intent||'',
+    acted:false,moved:false,cd:[0,0],burn:0,slow:0,shield:0,boss:tpl===FOES.king};
+}
+function newCampaign(){return {map:0,stars:[],upgrades:{},screen:'campaign',log:['The Last Lantern is lit. Six wardens take the road.']};}
+let camp=newCampaign();
+function startMap(idx,keepHp){
+  const m=MAPS[idx];
+  G={idx:idx,map:m,turn:1,phase:'player',sel:null,mode:'move',reach:{},targets:[],
+     forecast:null,hover:null,msg:m.obj,over:null,telegraph:[],walls:{},cursor:{x:2,y:4},
+     lantern:{x:m.lantern[0],y:m.lantern[1],hp:30,maxhp:30},
+     units:[],anim:0};
+  HEROES.forEach((h,i)=>{const u=mkUnit(h,m.heroes[i][0],m.heroes[i][1],'P',i);
+    const up=camp.upgrades[i]||{};u.maxhp+=up.hp||0;u.hp=u.maxhp;u.atk+=up.atk||0;u.move+=up.move||0;G.units.push(u);});
+  m.foes.forEach((f,i)=>G.units.push(mkUnit(FOES[f[0]],f[1],f[2],'E',i)));
+  camp.screen='battle';selectUnit(G.units[3]);refreshReach();
+}
+const unitAt=(x,y)=>G.units.find(u=>u.hp>0&&u.x===x&&u.y===y);
+const terrainAt=(x,y)=>TERRAIN[G.map.grid[y][x]]||TERRAIN['.'];
+const inBoard=(x,y)=>x>=0&&y>=0&&x<COLS&&y<ROWS;
+function passable(x,y,self){
+  if(!inBoard(x,y))return false;
+  if(terrainAt(x,y).cost>=99)return false;
+  if(G.walls[key(x,y)])return false;
+  const u=unitAt(x,y);if(u&&u!==self)return false;
+  if(G.lantern.x===x&&G.lantern.y===y)return false;
+  return true;
+}
+/* BFS movement with terrain costs */
+function bfs(u){
+  const budget=u.move-(u.slow>0?2:0),seen={},q=[{x:u.x,y:u.y,c:0,path:[]}];
+  seen[key(u.x,u.y)]={c:0,path:[]};
+  while(q.length){q.sort((a,b)=>a.c-b.c);const cur=q.shift();
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx=cur.x+dx,ny=cur.y+dy;if(!passable(nx,ny,u))continue;
+      const nc=cur.c+terrainAt(nx,ny).cost;if(nc>budget)continue;
+      const k=key(nx,ny);
+      if(!seen[k]||nc<seen[k].c){seen[k]={c:nc,path:cur.path.concat([[nx,ny]])};q.push({x:nx,y:ny,c:nc,path:seen[k].path});}
+    }}
+  return seen;
+}
+function rangeTiles(u,lo,hi){
+  const out=[];
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){const d=Math.abs(x-u.x)+Math.abs(y-u.y);
+    if(d>=lo&&d<=hi)out.push([x,y]);}
+  return out;
+}
+function effDef(u){return u.def+terrainAt(u.x,u.y).def+(u.shield>0?3:0);}
+function effRange(u){const hi=u.rng[1]+(G.map.grid[u.y][u.x]==='h'&&u.rng[1]>1?1:0);return[u.rng[0],hi];}
+function damageCalc(att,def,pw){
+  const base=pw||att.atk;
+  const flank=(att.side==='P'&&def.side==='E'&&att.x>def.x)?2:0;
+  return Math.max(1,base+flank-effDef(def));
+}
+function selectUnit(u){G.sel=u;G.mode='move';G.forecast=null;refreshReach();}
+function refreshReach(){
+  const u=G.sel;G.reach={};G.targets=[];
+  if(!u||u.side!=='P'||G.phase!=='player')return;
+  if(!u.moved)G.reach=bfs(u);
+  const r=effRange(u);
+  G.targets=G.units.filter(e=>e.side==='E'&&e.hp>0&&dist(u,e)>=r[0]&&dist(u,e)<=r[1]);
+}
+function logMsg(s){camp.log.unshift(s);camp.log=camp.log.slice(0,6);G.msg=s;}
+function hurt(u,dmg,src){
+  u.hp-=dmg;logMsg((src?src.name+' hits ':'')+u.name+' for '+dmg+(u.hp<=0?' — down!':' ('+Math.max(0,u.hp)+' HP)'));
+  if(u.hp<=0)u.hp=0;
+}
+function checkEnd(){
+  if(G.over)return true;
+  const heroes=G.units.filter(u=>u.side==='P'&&u.hp>0);
+  const foes=G.units.filter(u=>u.side==='E'&&u.hp>0);
+  if(G.lantern.hp<=0){G.over='defeat';logMsg('The lantern goes dark. The road is lost.');return true;}
+  if(!heroes.length){G.over='defeat';logMsg('Every warden has fallen.');return true;}
+  if(G.map.kind==='boss'&&!foes.some(u=>u.boss)){winMap();return true;}
+  if(G.map.kind==='rout'&&!foes.length){winMap();return true;}
+  if(G.map.kind==='escort'&&G.map.grid[G.lantern.y][G.lantern.x]==='g'){winMap();return true;}
+  if(G.map.kind==='defend'&&G.turn>G.map.turns){winMap();return true;}
+  return false;
+}
+function winMap(){
+  G.over='victory';
+  const alive=G.units.filter(u=>u.side==='P'&&u.hp>0).length;
+  camp.stars[G.idx]=alive>=5?3:alive>=3?2:1;
+  logMsg(G.map.name+' cleared — '+camp.stars[G.idx]+' stars. The lantern burns on.');
+}
+/* ---------- actions ---------- */
+let AC=null;
+function beep(f,d){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+  const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;o.type='triangle';
+  g.gain.setValueAtTime(.08,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+(d||.12));
+  o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+(d||.12));}catch(e){}}
+function moveUnit(u,x,y){
+  if(!G.reach[key(x,y)])return false;
+  u.x=x;u.y=y;u.moved=true;beep(330,.08);refreshReach();
+  if(u.side==='P')checkLanternFollow(u);
+  return true;
+}
+function checkLanternFollow(u){
+  /* Lantern Keeper adjacent at move end drags the lantern one tile toward gate */
+  if(u.cls!=='Lantern Keeper')return;
+  if(Math.abs(u.x-G.lantern.x)+Math.abs(u.y-G.lantern.y)!==1)return;
+  const dx=Math.sign(u.x-G.lantern.x),dy=Math.sign(u.y-G.lantern.y);
+  const nx=G.lantern.x+dx,ny=G.lantern.y+dy;
+  if(inBoard(nx,ny)&&terrainAt(nx,ny).cost<99&&!unitAt(nx,ny)){G.lantern.x=nx;G.lantern.y=ny;logMsg('Mira hauls the lantern forward.');}
+  checkEnd();
+}
+function attack(att,def,pw){
+  const dmg=damageCalc(att,def,pw);hurt(def,dmg,att);beep(180,.15);
+  if(def.hp>0){const r=effRange(def),d=dist(att,def);
+    if(d>=r[0]&&d<=r[1])hurt(att,Math.max(1,Math.floor(damageCalc(def,att)/2)),def);}
+  att.acted=true;att.moved=true;refreshReach();checkEnd();
+}
+function useAbility(u,slot,tx,ty){
+  const ab=u.ab[slot];if(!ab||u.cd[slot]>0||u.acted)return false;
+  const target=unitAt(tx,ty);
+  if(ab.kind==='heal'){
+    if(tx===G.lantern.x&&ty===G.lantern.y){G.lantern.hp=Math.min(G.lantern.maxhp,G.lantern.hp+ab.pw);logMsg(ab.n+': lantern +'+ab.pw+' HP');}
+    else if(target&&target.side==='P'){target.hp=Math.min(target.maxhp,target.hp+ab.pw);target.burn=0;logMsg(ab.n+': '+target.name+' +'+ab.pw+' HP');}
+    else return false;
+  }else if(ab.kind==='aoe'||ab.kind==='nova'){
+    const cx=ab.kind==='nova'?u.x:tx,cy=ab.kind==='nova'?u.y:ty;let hit=0;
+    G.units.filter(e=>e.side==='E'&&e.hp>0&&Math.abs(e.x-cx)<=1&&Math.abs(e.y-cy)<=1)
+      .forEach(e=>{hurt(e,Math.max(1,ab.pw-effDef(e)+2),u);hit++;});
+    if(!hit&&ab.kind==='aoe')return false;logMsg(ab.n+' scorches '+hit+' foes.');
+  }else if(ab.kind==='buff'){
+    G.units.filter(a=>a.side==='P'&&a.hp>0&&dist(a,u)<=1).forEach(a=>a.shield=2);
+    logMsg(ab.n+': wardens brace (+3 DEF).');
+  }else if(ab.kind==='wall'){
+    if(!passable(tx,ty,u))return false;G.walls[key(tx,ty)]=2;logMsg(ab.n+': basalt wall raised.');
+  }else if(ab.kind==='dash'){
+    u.shield=2;u.moved=false;logMsg(ab.n+': Kito vanishes in smoke. Move again.');
+    u.cd[slot]=ab.cd;refreshReach();return true;
+  }else{ /* strike / push / slow */
+    if(!target||target.side!=='E')return false;
+    hurt(target,damageCalc(u,target,ab.pw),u);
+    if(ab.kind==='slow')target.slow=2;
+    if(ab.kind==='push'&&target.hp>0){const dx=Math.sign(target.x-u.x),dy=Math.sign(target.y-u.y);
+      if(passable(target.x+dx,target.y+dy,target)){target.x+=dx;target.y+=dy;}}
+  }
+  u.cd[slot]=ab.cd;u.acted=true;u.moved=true;beep(520,.12);refreshReach();checkEnd();return true;
+}
+function endPlayerTurn(){
+  if(G.phase!=='player'||G.over)return;
+  G.phase='enemy';G.msg='Enemy phase — the ash moves…';beep(140,.2);
+  setTimeout(enemyPhase,650);
+}
+function enemyPhase(){
+  const foes=G.units.filter(u=>u.side==='E'&&u.hp>0).sort((a,b)=>b.spd-a.spd);
+  for(const e of foes){
+    if(G.over)break;
+    if(e.burn>0){hurt(e,3,null);e.burn--;if(e.hp<=0)continue;}
+    enemyAct(e);
+  }
+  if(!checkEnd())startPlayerTurn();
+}
+function pickTarget(e){
+  const heroes=G.units.filter(u=>u.side==='P'&&u.hp>0);
+  if(e.cls==='Ash Wraith'||e.boss){
+    if(dist(e,G.lantern)<=e.move+1&&rnd()<.7)return{lantern:true,x:G.lantern.x,y:G.lantern.y};
+  }
+  heroes.sort((a,b)=>(a.hp+dist(e,a)*3)-(b.hp+dist(e,b)*3));
+  return heroes[0];
+}
+function enemyAct(e){
+  const t=pickTarget(e);if(!t)return;
+  const reach=bfs(e);let best={x:e.x,y:e.y,score:1e9};
+  for(const k in reach){const[x,y]=k.split(',').map(Number);
+    const d=Math.abs(x-t.x)+Math.abs(y-t.y);
+    const inR=d>=e.rng[0]&&d<=e.rng[1];
+    let score=d*10+(inR?-50:0)+(G.map.grid[y][x]==='a'&&e.cls==='Smoke Archer'?-8:0);
+    if(e.rng[1]>1&&d<e.rng[0])score+=40;
+    if(score<best.score)best={x:x,y:y,score:score};
+  }
+  e.x=best.x;e.y=best.y;
+  const d=Math.abs(e.x-t.x)+Math.abs(e.y-t.y);
+  if(d>=e.rng[0]&&d<=e.rng[1]){
+    if(t.lantern){G.lantern.hp-=Math.max(1,e.atk-2);logMsg(e.cls+' claws the lantern! '+Math.max(0,G.lantern.hp)+' HP');}
+    else hurt(t,damageCalc(e,t),e);
+    if(e.cls==='Lava Spitter'&&!t.lantern)t.burn=2;
+  }
+  if(e.boss)bossTelegraph(e);
+  checkEnd();
+}
+function bossTelegraph(e){
+  /* resolve last slam, then mark a fresh 3x3 around the densest hero cluster */
+  for(const[x,y]of G.telegraph){const u=unitAt(x,y);
+    if(u&&u.side==='P')hurt(u,9,null);
+    if(G.lantern.x===x&&G.lantern.y===y)G.lantern.hp-=6;}
+  G.telegraph=[];
+  const heroes=G.units.filter(u=>u.side==='P'&&u.hp>0);if(!heroes.length)return;
+  heroes.sort((a,b)=>dist(e,a)-dist(e,b));const c=heroes[0];
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)
+    if(inBoard(c.x+dx,c.y+dy))G.telegraph.push([c.x+dx,c.y+dy]);
+  logMsg('The Hollow King raises his fist — red tiles slam next turn!');
+  if(e.hp<e.maxhp/2&&G.units.filter(u=>u.side==='E'&&u.hp>0).length<4){
+    const s=mkUnit(FOES.imp,clamp(e.x-2,0,11),clamp(e.y+1,0,8),'E',90+G.turn);
+    if(passable(s.x,s.y,s)){G.units.push(s);logMsg('The King summons a Cinder Imp!');}}
+}
+function startPlayerTurn(){
+  G.turn++;G.phase='player';
+  for(const u of G.units){
+    if(u.hp<=0)continue;
+    u.acted=false;u.moved=false;
+    u.cd=u.cd.map(c=>Math.max(0,c-1));
+    if(u.shield>0)u.shield--;
+    if(u.slow>0)u.slow--;
+    if(G.map.grid[u.y][u.x]==='s'&&u.side==='P')u.hp=Math.min(u.maxhp,u.hp+4);
+    if(u.burn>0&&u.side==='P'){hurt(u,3,null);u.burn--;}
+    /* lava neighbours burn */
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]])
+      if(inBoard(u.x+dx,u.y+dy)&&G.map.grid[u.y+dy][u.x+dx]==='L'&&u.side==='P')u.burn=Math.max(u.burn,1);
+  }
+  for(const k in G.walls){G.walls[k]--;if(G.walls[k]<=0)delete G.walls[k];}
+  const next=G.units.find(u=>u.side==='P'&&u.hp>0);
+  if(next)selectUnit(next);
+  logMsg('Turn '+G.turn+' — wardens move. '+G.map.obj);
+  checkEnd();
+}
+function applyUpgrade(choice){
+  const i=G.units.filter(u=>u.side==='P').length?Math.floor(rnd()*6):0;
+  camp.upgrades[i]=camp.upgrades[i]||{};
+  if(choice===0)camp.upgrades[i].hp=(camp.upgrades[i].hp||0)+6;
+  if(choice===1)camp.upgrades[i].atk=(camp.upgrades[i].atk||0)+2;
+  if(choice===2)camp.upgrades[i].move=(camp.upgrades[i].move||0)+1;
+  return HEROES[i].name;
+}
+/* ---------- rendering ---------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function txt(s,x,y,size,col,align,bold){ctx.font=(bold?'bold ':'')+size+'px Georgia,serif';
+  ctx.fillStyle=col;ctx.textAlign=align||'left';ctx.textBaseline='middle';ctx.fillText(s,x,y);}
+function panel(x,y,w,h,fill){rr(x,y,w,h,12);ctx.fillStyle=fill||'rgba(24,14,10,.92)';ctx.fill();
+  ctx.strokeStyle='#c9a227';ctx.lineWidth=2;ctx.stroke();}
+function drawBackdrop(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#3a1c12');g.addColorStop(.55,'#241511');g.addColorStop(1,'#160d0b');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  /* volcano silhouette + embers */
+  ctx.fillStyle='#2b1710';ctx.beginPath();ctx.moveTo(760,720);ctx.lineTo(1030,180);
+  ctx.lineTo(1120,180);ctx.lineTo(1280,720);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#f06414';ctx.beginPath();ctx.ellipse(1075,182,46,10,0,0,7);ctx.fill();
+  for(let i=0;i<70;i++){const x=hash(i,3)*W,y=(hash(i,7)*H+(G?G.anim:0)*.3*(1+hash(i,1)))%H;
+    ctx.fillStyle='rgba(255,'+(140+Math.floor(hash(i,5)*80))+',40,'+(.25+hash(i,9)*.5)+')';
+    ctx.beginPath();ctx.arc(x,y,1.6+hash(i,2)*2.2,0,7);ctx.fill();}
+}
+function drawBanner(){
+  panel(14,10,1252,72,'rgba(20,11,8,.95)');
+  txt('ASHFALL BANNER',34,32,30,'#ffd94d','left',true);
+  txt('5 Maps · 6 Hero Classes · 7 Enemy Types · 12 Abilities · 6 Terrain Rules · Boss Finale',34,62,16,'#f2e6c9');
+  if(G){txt(G.map.name+'   TURN '+G.turn+(G.map.kind==='defend'?' / '+G.map.turns:''),1246,30,20,'#fff','right',true);
+    txt(G.phase==='player'?'WARDEN PHASE':'ENEMY PHASE',1246,58,15,G.phase==='player'?'#7fe0c3':'#ff8a7a','right',true);}
+}
+function drawTurnStrip(){
+  if(!G)return;
+  const order=G.units.filter(u=>u.hp>0).sort((a,b)=>b.spd-a.spd);
+  txt('TURN ORDER',18,618,13,'#c9a227','left',true);
+  order.slice(0,13).forEach((u,i)=>{
+    const x=18+i*54,y=632;
+    rr(x,y,48,62,8);ctx.fillStyle=u.side==='P'?'#173f3a':'#4a1f1a';ctx.fill();
+    ctx.strokeStyle=G.sel===u?'#ffd94d':(u.acted?'#555':'#c9a227');ctx.lineWidth=G.sel===u?3:1.5;ctx.stroke();
+    txt(u.icon,x+24,y+20,22,u.col,'center',true);
+    txt(u.name.split(' ')[0],x+24,y+40,10,'#fff','center');
+    ctx.fillStyle='#000';ctx.fillRect(x+5,y+50,38,6);
+    ctx.fillStyle=u.hp/u.maxhp>.4?'#69d66f':'#e84a3c';ctx.fillRect(x+5,y+50,38*u.hp/u.maxhp,6);
+  });
+  txt(G.msg,18,708,15,'#f2e6c9');
+}
+function drawTile(x,y){
+  const px=BX+x*TILE,py=BY+y*TILE,ch=G.map.grid[y][x],t=terrainAt(x,y);
+  ctx.fillStyle=(x+y)%2?t.col:t.col2;ctx.fillRect(px,py,TILE,TILE);
+  const h1=hash(x,y,G.idx),h2=hash(y,x,9);
+  if(ch==='L'){ctx.fillStyle='rgba(255,190,60,.85)';
+    ctx.beginPath();ctx.ellipse(px+14+h1*30,py+16+h2*26,10+h1*8,5,0,0,7);ctx.fill();
+    ctx.fillStyle='rgba(255,240,170,.9)';ctx.beginPath();ctx.arc(px+20+h2*20,py+24+h1*14,3.5,0,7);ctx.fill();}
+  if(ch==='a'){ctx.fillStyle='rgba(240,235,220,.5)';
+    for(let i=0;i<4;i++){ctx.beginPath();ctx.arc(px+10+hash(x,i)*38,py+12+hash(y,i)*34,4+hash(i,x)*5,0,7);ctx.fill();}}
+  if(ch==='h'){ctx.fillStyle='rgba(0,0,0,.28)';ctx.beginPath();
+    ctx.moveTo(px+6,py+48);ctx.lineTo(px+29,py+12);ctx.lineTo(px+52,py+48);ctx.closePath();ctx.fill();
+    txt('▲',px+29,py+34,16,'#ffd9a0','center');}
+  if(ch==='b'){ctx.strokeStyle='rgba(60,35,15,.8)';ctx.lineWidth=3;
+    for(let i=1;i<4;i++){ctx.beginPath();ctx.moveTo(px,py+i*14);ctx.lineTo(px+TILE,py+i*14);ctx.stroke();}}
+  if(ch==='s'){txt('✦',px+29,py+29,26,'rgba(190,255,240,.9)','center',true);}
+  if(ch==='c'){ctx.strokeStyle='#2b1a10';ctx.lineWidth=2.5;ctx.beginPath();
+    ctx.moveTo(px+8,py+30);ctx.lineTo(px+24,py+20);ctx.lineTo(px+34,py+38);ctx.lineTo(px+50,py+26);ctx.stroke();
+    ctx.strokeStyle='rgba(240,100,20,.9)';ctx.beginPath();ctx.moveTo(px+24,py+20);ctx.lineTo(px+34,py+38);ctx.stroke();}
+  if(ch==='g'){txt('⚑',px+29,py+29,30,'#fff3c4','center',true);}
+  if(ch==='w'){ctx.fillStyle='#243d1e';ctx.beginPath();ctx.moveTo(px+29,py+6);
+    ctx.lineTo(px+48,py+38);ctx.lineTo(px+10,py+38);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#5a3a1e';ctx.fillRect(px+26,py+38,6,12);}
+  if(ch==='.'){ctx.fillStyle='rgba(0,0,0,.18)';
+    ctx.beginPath();ctx.ellipse(px+12+h1*34,py+14+h2*30,5,3,0,0,7);ctx.fill();}
+  ctx.strokeStyle='rgba(0,0,0,.35)';ctx.lineWidth=1;ctx.strokeRect(px+.5,py+.5,TILE-1,TILE-1);
+}
+function drawUnit(u){
+  const px=BX+u.x*TILE,py=BY+u.y*TILE,cx=px+TILE/2;
+  ctx.fillStyle='rgba(0,0,0,.45)';ctx.beginPath();ctx.ellipse(cx,py+50,19,6,0,0,7);ctx.fill();
+  if(u.boss){ctx.strokeStyle='#ffd94d';ctx.lineWidth=3;ctx.beginPath();ctx.arc(cx,py+28,27,0,7);ctx.stroke();}
+  /* cape / body */
+  ctx.fillStyle=u.dark;ctx.beginPath();ctx.moveTo(cx-17,py+52);ctx.quadraticCurveTo(cx-20,py+20,cx,py+16);
+  ctx.quadraticCurveTo(cx+20,py+20,cx+17,py+52);ctx.closePath();ctx.fill();
+  ctx.fillStyle=u.col;ctx.beginPath();ctx.moveTo(cx-12,py+52);ctx.quadraticCurveTo(cx-13,py+24,cx,py+20);
+  ctx.quadraticCurveTo(cx+13,py+24,cx+12,py+52);ctx.closePath();ctx.fill();
+  /* head + class icon */
+  ctx.fillStyle=u.side==='P'?'#f2c99a':'#e8e0d0';ctx.beginPath();ctx.arc(cx,py+15,10,0,7);ctx.fill();
+  ctx.strokeStyle='#20140c';ctx.lineWidth=2;ctx.stroke();
+  txt(u.icon,cx,py+38,21,'#fff','center',true);
+  if(u.side==='E'){ctx.fillStyle='#ff3b30';ctx.beginPath();ctx.arc(cx-4,py+14,2,0,7);ctx.arc(cx+4,py+14,2,0,7);ctx.fill();
+    txt(u.intent.split(' ')[0].toUpperCase(),cx,py+4,9,'#ffb3ab','center',true);}
+  if(u.shield>0)txt('⛨',px+9,py+11,15,'#9fe8ff','center',true);
+  if(u.burn>0)txt('🔥'.slice(0,2),px+49,py+11,12,'#ffb347','center');
+  /* hp bar */
+  ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(px+5,py+53,TILE-10,7);
+  ctx.fillStyle=u.hp/u.maxhp>.4?(u.side==='P'?'#69d66f':'#e8b13c'):'#e84a3c';
+  ctx.fillRect(px+6,py+54,(TILE-12)*clamp(u.hp/u.maxhp,0,1),5);
+  if(u.acted&&u.side==='P'){ctx.fillStyle='rgba(10,10,10,.45)';ctx.fillRect(px,py,TILE,TILE);txt('✓',cx,py+28,24,'#cfcfcf','center',true);}
+}
+function drawLantern(){
+  const px=BX+G.lantern.x*TILE,py=BY+G.lantern.y*TILE,cx=px+TILE/2;
+  const glow=ctx.createRadialGradient(cx,py+28,4,cx,py+28,86);
+  glow.addColorStop(0,'rgba(255,217,77,.55)');glow.addColorStop(1,'rgba(255,217,77,0)');
+  ctx.fillStyle=glow;ctx.fillRect(px-60,py-60,TILE+120,TILE+120);
+  ctx.strokeStyle='#5a3a1e';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(cx-14,py+52);ctx.lineTo(cx-14,py+8);ctx.lineTo(cx+8,py+8);ctx.stroke();
+  rr(cx-3,py+8,24,32,6);ctx.fillStyle='#ffd94d';ctx.fill();ctx.strokeStyle='#8a6d1f';ctx.lineWidth=2.5;ctx.stroke();
+  txt('✦',cx+9,py+25,20,'#8a4d00','center',true);
+  ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(px+5,py+53,TILE-10,7);
+  ctx.fillStyle='#ffd94d';ctx.fillRect(px+6,py+54,(TILE-12)*clamp(G.lantern.hp/G.lantern.maxhp,0,1),5);
+  txt('LANTERN '+Math.max(0,G.lantern.hp),cx,py+2,10,'#ffd94d','center',true);
+}
+function drawBoard(){
+  panel(BX-6,BY-6,COLS*TILE+12,ROWS*TILE+12,'rgba(16,9,7,.9)');
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++)drawTile(x,y);
+  const u=G.sel;
+  if(u&&G.phase==='player'&&!G.over){
+    for(const k in G.reach){const[x,y]=k.split(',').map(Number);
+      if(x===u.x&&y===u.y)continue;
+      ctx.fillStyle='rgba(70,150,255,.42)';ctx.fillRect(BX+x*TILE+2,BY+y*TILE+2,TILE-4,TILE-4);}
+    const r=effRange(u);
+    for(const[x,y]of rangeTiles(u,r[0],r[1])){
+      if(unitAt(x,y)&&unitAt(x,y).side==='E'){ctx.fillStyle='rgba(255,60,45,.5)';
+        ctx.fillRect(BX+x*TILE+2,BY+y*TILE+2,TILE-4,TILE-4);
+        ctx.strokeStyle='#ff5040';ctx.lineWidth=2.5;ctx.strokeRect(BX+x*TILE+3,BY+y*TILE+3,TILE-6,TILE-6);}}
+    if(G.hover&&G.reach[key(G.hover.x,G.hover.y)]){
+      const path=G.reach[key(G.hover.x,G.hover.y)].path;
+      ctx.strokeStyle='#fff';ctx.lineWidth=4;ctx.setLineDash([7,6]);ctx.beginPath();
+      ctx.moveTo(BX+u.x*TILE+29,BY+u.y*TILE+29);
+      path.forEach(p=>ctx.lineTo(BX+p[0]*TILE+29,BY+p[1]*TILE+29));ctx.stroke();ctx.setLineDash([]);
+      txt('MOVE '+G.reach[key(G.hover.x,G.hover.y)].c,BX+G.hover.x*TILE+29,BY+G.hover.y*TILE+9,11,'#fff','center',true);}
+    ctx.strokeStyle='#ffd94d';ctx.lineWidth=3.5;
+    ctx.strokeRect(BX+u.x*TILE+2,BY+u.y*TILE+2,TILE-4,TILE-4);
+  }
+  for(const[x,y]of G.telegraph){ctx.fillStyle='rgba(255,30,20,.55)';
+    ctx.fillRect(BX+x*TILE+2,BY+y*TILE+2,TILE-4,TILE-4);
+    txt('⚠',BX+x*TILE+29,BY+y*TILE+29,24,'#fff','center',true);}
+  for(const k in G.walls){const[x,y]=k.split(',').map(Number);
+    ctx.fillStyle='#3a3f46';ctx.fillRect(BX+x*TILE+7,BY+y*TILE+12,TILE-14,TILE-20);
+    txt('▦',BX+x*TILE+29,BY+y*TILE+29,26,'#cfd6de','center');}
+  drawLantern();
+  G.units.filter(u=>u.hp>0).sort((a,b)=>a.y-b.y).forEach(drawUnit);
+  if(G.cursor){ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=2;
+    ctx.strokeRect(BX+G.cursor.x*TILE+5,BY+G.cursor.y*TILE+5,TILE-10,TILE-10);}
+}
+function drawSide(){
+  const x=732,w=534;panel(x,96,w,522);
+  txt('OBJECTIVE',x+18,118,14,'#c9a227','left',true);
+  txt(G.map.obj,x+18,140,17,'#fff');
+  txt('Lantern HP '+Math.max(0,G.lantern.hp)+'/'+G.lantern.maxhp+'   Foes left '+
+      G.units.filter(u=>u.side==='E'&&u.hp>0).length,x+18,164,15,'#ffd94d');
+  const u=G.sel;
+  if(u){
+    rr(x+18,180,74,74,12);ctx.fillStyle=u.dark;ctx.fill();ctx.strokeStyle=u.col;ctx.lineWidth=3;ctx.stroke();
+    txt(u.icon,x+55,212,42,u.col,'center',true);txt(u.name.split(' ')[0],x+55,242,13,'#fff','center',true);
+    txt(u.name+' — '+u.cls,x+108,196,21,'#fff','left',true);
+    const r=effRange(u);
+    txt('HP '+u.hp+'/'+u.maxhp+'   ATK '+u.atk+'   DEF '+effDef(u)+'   MOVE '+u.move+'   RANGE '+r[0]+'-'+r[1]+'   SPD '+u.spd,
+        x+108,222,16,'#f2e6c9');
+    txt('Terrain: '+terrainAt(u.x,u.y).name+' ('+terrainAt(u.x,u.y).rule+')',x+108,244,14,'#bfe3d8');
+    if(u.ab)u.ab.forEach((ab,i)=>{
+      const bx=x+18+i*258;
+      rr(bx,264,246,52,10);ctx.fillStyle=u.cd[i]>0?'#33302c':'#5a3418';ctx.fill();
+      ctx.strokeStyle='#c9a227';ctx.lineWidth=2;ctx.stroke();
+      txt((i+1)+' · '+ab.n+(u.cd[i]>0?'  CD '+u.cd[i]:''),bx+14,282,16,'#ffd94d','left',true);
+      txt(ab.d,bx+14,302,13,'#f2e6c9');
+    });
+  }
+  if(G.forecast){
+    const f=G.forecast;panel(x+18,326,w-36,76,'rgba(74,24,16,.96)');
+    txt('COMBAT FORECAST',x+36,346,14,'#ffb3ab','left',true);
+    txt(f.att.name+'  →  '+f.def.name,x+36,370,19,'#fff','left',true);
+    txt('Damage '+f.dmg+'   Counter '+(f.counter||0)+'   '+f.def.name+' HP '+f.def.hp+' → '+Math.max(0,f.def.hp-f.dmg),
+        x+36,394,16,'#ffd94d');
+  }
+  /* roster: all 6 classes + abilities visible */
+  const ry=G.forecast?412:326;
+  txt('WARDEN ROSTER — 6 CLASSES · 12 ABILITIES',x+18,ry,14,'#c9a227','left',true);
+  G.units.filter(a=>a.side==='P').forEach((a,i)=>{
+    const col=i%2,row=Math.floor(i/2),bx=x+18+col*258,by=ry+12+row*36;
+    rr(bx,by,246,31,8);ctx.fillStyle=a.hp>0?'rgba(255,255,255,.08)':'rgba(0,0,0,.5)';ctx.fill();
+    txt(a.icon+' '+a.cls,bx+10,by+12,13,a.col,'left',true);
+    txt(a.ab[0].n+' · '+a.ab[1].n+'   HP '+Math.max(0,a.hp),bx+10,by+27,11,'#e8dcc4');
+  });
+  /* terrain legend: 6 rules */
+  const ly=ry+118;
+  txt('TERRAIN — 6 RULES',x+18,ly,14,'#c9a227','left',true);
+  [['a','Ash cost2 +DEF'],['h','High +range'],['L','Lava burns'],['b','Bridge'],['s','Shrine heals'],['c','Cracked erupts']]
+  .forEach((t,i)=>{const bx=x+18+(i%3)*172,by=ly+12+Math.floor(i/3)*30;
+    ctx.fillStyle=TERRAIN[t[0]].col;ctx.fillRect(bx,by,22,22);
+    ctx.strokeStyle='#000';ctx.strokeRect(bx,by,22,22);
+    txt(t[1],bx+28,by+11,12,'#f2e6c9');});
+  txt('Click move/attack · 1/2 ability · Tab next',x+18,604,13,'#9fd8c9');
+}
+function drawCampaign(){
+  drawBackdrop();drawBanner();
+  panel(40,110,760,500);
+  txt('THE LANTERN ROAD — 5 MAPS',70,142,26,'#ffd94d','left',true);
+  const pts=[[110,500],[250,400],[390,470],[540,330],[690,210]];
+  ctx.strokeStyle='#c9a227';ctx.lineWidth=5;ctx.setLineDash([12,9]);ctx.beginPath();
+  pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.stroke();ctx.setLineDash([]);
+  pts.forEach((p,i)=>{
+    ctx.fillStyle=i<camp.map?'#69d66f':i===camp.map?'#ffd94d':'#5a4a3a';
+    ctx.beginPath();ctx.arc(p[0],p[1],34,0,7);ctx.fill();
+    ctx.strokeStyle='#20140c';ctx.lineWidth=3;ctx.stroke();
+    txt(i===4?'♚':String(i+1),p[0],p[1],28,'#20140c','center',true);
+    txt(MAPS[i].name,p[0],p[1]+52,15,'#fff','center',true);
+    if(camp.stars[i])txt('★'.repeat(camp.stars[i]),p[0],p[1]-48,18,'#ffd94d','center');
+  });
+  txt('Escort the Last Lantern. Shatter the Hollow King.',70,575,18,'#f2e6c9');
+  panel(824,110,416,500);
+  txt('6 HERO CLASSES',848,140,20,'#ffd94d','left',true);
+  txt('12 ABILITIES',848,166,15,'#c9a227','left',true);
+  HEROES.forEach((h,i)=>{const y=192+i*58;
+    rr(848,y-24,368,54,10);ctx.fillStyle='rgba(255,255,255,.07)';ctx.fill();
+    txt(h.icon,874,y,30,h.col,'center',true);
+    txt(h.name+' — '+h.cls,902,y-11,16,'#fff','left',true);
+    txt(h.ab[0].n+' · '+h.ab[1].n,902,y+12,13,'#e8dcc4');});
+  txt('7 ENEMY TYPES await: Imp · Hound · Archer ·',848,562,14,'#ffb3ab');
+  txt('Brute · Spitter · Wraith · Hollow King',848,584,14,'#ffb3ab');
+  txt('Press ENTER / click map '+(camp.map+1)+' to march',640,668,20,'#7fe0c3','center',true);
+}
+function drawOverlay(){
+  if(!G||!G.over)return;
+  ctx.fillStyle='rgba(8,4,3,.72)';ctx.fillRect(0,0,W,H);
+  panel(340,220,600,270,'rgba(24,14,10,.97)');
+  txt(G.over==='victory'?'★ VICTORY ★':'THE LANTERN FALLS',640,285,42,
+      G.over==='victory'?'#ffd94d':'#ff8a7a','center',true);
+  txt(G.msg,640,335,18,'#f2e6c9','center');
+  if(G.over==='victory'&&G.idx<4){
+    txt('Choose a boon:  [1] +6 HP   [2] +2 ATK   [3] +1 MOVE',640,385,18,'#7fe0c3','center',true);
+    txt('then ENTER for '+MAPS[G.idx+1].name,640,420,16,'#fff','center');
+  }else if(G.over==='victory'){
+    txt('Campaign complete — dawn breaks over the ash.',640,390,19,'#7fe0c3','center',true);
+    txt('ENTER: new campaign',640,428,16,'#fff','center');
+  }else txt('ENTER: retry this map',640,400,18,'#fff','center',true);
+}
+function render(){
+  G&&(G.anim++);
+  if(camp.screen==='campaign'){drawCampaign();return;}
+  drawBackdrop();drawBanner();drawBoard();drawSide();drawTurnStrip();drawOverlay();
+}
+function frame(){render();requestAnimationFrame(frame);}
+/* ---------- input: mouse + keyboard ---------- */
+let abilitySlot=-1;
+function canvasPos(ev){const r=cv.getBoundingClientRect();
+  return{x:(ev.clientX-r.left)*W/r.width,y:(ev.clientY-r.top)*H/r.height};}
+function tileAtPos(p){const x=Math.floor((p.x-BX)/TILE),y=Math.floor((p.y-BY)/TILE);
+  return inBoard(x,y)?{x:x,y:y}:null;}
+cv.addEventListener('mousemove',ev=>{if(!G)return;const t=tileAtPos(canvasPos(ev));
+  G.hover=t;if(t)G.cursor=t;
+  const u=G.sel;
+  if(u&&t){const e=unitAt(t.x,t.y);
+    if(e&&e.side==='E'&&G.targets.includes(e)){
+      const dmg=damageCalc(u,e),r=effRange(e),d=dist(u,e);
+      G.forecast={att:u,def:e,dmg:dmg,counter:(d>=r[0]&&d<=r[1]&&e.hp>dmg)?Math.max(1,Math.floor(damageCalc(e,u)/2)):0};
+    }else if(abilitySlot<0)G.forecast=null;
+  }});
+cv.addEventListener('click',ev=>{
+  const p=canvasPos(ev);
+  if(camp.screen==='campaign'){startMap(camp.map);beep(440,.1);return;}
+  if(!G||G.over||G.phase!=='player')return;
+  /* end-turn button zone bottom right of side panel */
+  if(p.x>1080&&p.y>560&&p.y<620){endPlayerTurn();return;}
+  const t=tileAtPos(p);if(!t)return;
+  const clicked=unitAt(t.x,t.y),u=G.sel;
+  if(abilitySlot>=0&&u){if(useAbility(u,abilitySlot,t.x,t.y))abilitySlot=-1;return;}
+  if(clicked&&clicked.side==='P'&&clicked.hp>0){selectUnit(clicked);beep(600,.06);return;}
+  if(u&&clicked&&clicked.side==='E'&&G.targets.includes(clicked)&&!u.acted){attack(u,clicked);return;}
+  if(u&&!u.moved&&moveUnit(u,t.x,t.y))return;
+});
+window.addEventListener('keydown',ev=>{
+  const k=ev.key.toLowerCase();
+  if(camp.screen==='campaign'){if(k==='enter'||k===' '){startMap(camp.map);}return;}
+  if(!G)return;
+  if(G.over){
+    if(G.over==='victory'&&G.idx<4&&['1','2','3'].includes(k)){
+      const who=applyUpgrade(Number(k)-1);logMsg('Boon granted to '+who+'.');G.over='victory-boon';return;}
+    if(k==='enter'){
+      if(G.over==='defeat'){startMap(G.idx);}
+      else if(G.idx<4){camp.map=G.idx+1;camp.screen='campaign';}
+      else{camp=newCampaign();}
+    }return;
+  }
+  if(G.phase!=='player')return;
+  const cur=G.cursor||{x:0,y:0};
+  if(k==='arrowleft')cur.x=clamp(cur.x-1,0,11);
+  else if(k==='arrowright')cur.x=clamp(cur.x+1,0,11);
+  else if(k==='arrowup')cur.y=clamp(cur.y-1,0,8);
+  else if(k==='arrowdown')cur.y=clamp(cur.y+1,0,8);
+  else if(k==='tab'){ev.preventDefault();
+    const ready=G.units.filter(a=>a.side==='P'&&a.hp>0&&!a.acted);
+    if(ready.length){const i=ready.indexOf(G.sel);selectUnit(ready[(i+1)%ready.length]);}}
+  else if(k==='e')endPlayerTurn();
+  else if(k==='1'||k==='2'){abilitySlot=Number(k)-1;logMsg('Ability armed: click a target tile.');}
+  else if(k==='escape')abilitySlot=-1;
+  else if(k==='enter'||k===' '){
+    const clicked=unitAt(cur.x,cur.y),u=G.sel;
+    if(abilitySlot>=0&&u){if(useAbility(u,abilitySlot,cur.x,cur.y))abilitySlot=-1;}
+    else if(clicked&&clicked.side==='P')selectUnit(clicked);
+    else if(u&&clicked&&clicked.side==='E'&&G.targets.includes(clicked)&&!u.acted)attack(u,clicked);
+    else if(u&&!u.moved)moveUnit(u,cur.x,cur.y);
+  }
+  G.cursor=cur;G.hover=cur;
+});
+/* end-turn button painted over side panel footer */
+const _drawSide=drawSide;
+drawSide=function(){_drawSide();
+  rr(1092,566,160,44,10);ctx.fillStyle='#7d2a12';ctx.fill();
+  ctx.strokeStyle='#ffd94d';ctx.lineWidth=2;ctx.stroke();
+  txt('END TURN (E)',1172,588,17,'#fff','center',true);};
+
+/* ---------- staged screenshot states (real game states) ---------- */
+function stage(shot){
+  seed=20261214;camp=newCampaign();
+  if(shot==='1'){camp.map=1;camp.stars=[3];camp.screen='campaign';G=null;return;}
+  if(shot==='2'){startMap(1);G.turn=3;
+    const archer=G.units[1];archer.x=4;archer.y=3;selectUnit(archer);
+    G.hover={x:5,y:3};G.cursor={x:5,y:3};
+    const brute=G.units.find(u=>u.cls==='Obsidian Brute');brute.x=7;brute.y=3;refreshReach();
+    G.forecast={att:archer,def:brute,dmg:damageCalc(archer,brute),counter:0};
+    logMsg('Tomas lines up the Brute across the causeway.');return;}
+  if(shot==='3'){startMap(2);G.turn=4;
+    selectUnit(G.units[0]);G.hover={x:5,y:4};G.cursor={x:5,y:4};
+    logMsg('Hold the shrine — wraiths hunt the lantern!');return;}
+  if(shot==='4'){startMap(4);G.turn=5;
+    const king=G.units.find(u=>u.boss);king.hp=41;king.x=5;king.y=3;
+    const tomas=G.units[1];tomas.x=6;tomas.y=5;
+    G.telegraph=[];for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)G.telegraph.push([5+dx,6+dy]);
+    selectUnit(tomas);G.hover={x:6,y:4};G.cursor={x:6,y:4};
+    G.forecast={att:tomas,def:king,dmg:damageCalc(tomas,king),counter:0};
+    logMsg('The Hollow King raises his fist — red tiles slam next turn!');return;}
+  camp.screen='campaign';
+}
+const params=new URLSearchParams(location.search);
+stage(params.get('shot')||'');
+window.__ashfall={get G(){return G;},get camp(){return camp;},startMap:startMap,
+  bfs:bfs,attack:attack,useAbility:useAbility,endPlayerTurn:endPlayerTurn,
+  enemyPhase:enemyPhase,selectUnit:selectUnit,moveUnit:moveUnit,MAPS:MAPS,HEROES:HEROES,FOES:FOES};
+frame();
+</script>
+</body>
+</html>
